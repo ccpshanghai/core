@@ -130,9 +130,18 @@ uint64_t CcpGetTimestampFrequency()
 	return 1000000000;
 }
 
+// Wall-clock milliseconds, as GetTickCount64 and the Apple branch give. Not clock(): that is the
+// process's CPU time, which falls behind real time whenever the process waits (vsync, the GPU, a
+// frame cap). Blue's SuperTime takes this clock as its reliable reference, so with CPU time Blue's
+// clock would run at the process's CPU share.
 uint64_t CcpGetTickCount()
 {
-    return clock() / ( CLOCKS_PER_SEC / 1000 );
+	timespec tp;
+	if( clock_gettime( CLOCK_MONOTONIC, &tp ) != 0 )
+	{
+		return 0;
+	}
+	return uint64_t( tp.tv_sec ) * uint64_t( 1000 ) + uint64_t( tp.tv_nsec / 1000000 );
 }
 
 #endif

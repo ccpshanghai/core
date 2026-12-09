@@ -132,7 +132,15 @@ uint64_t CcpGetTimestampFrequency()
 
 uint64_t CcpGetTickCount()
 {
-    return clock() / ( CLOCKS_PER_SEC / 1000 );
+	// Monotonic wall time, as on the other platforms, not clock(): that is the process's CPU time, which
+	// stands still while the process waits. Blue's SuperTime steers its clock towards this one, so with
+	// CPU time blue time would fall behind real time by the process's idle share.
+	timespec tp;
+	if( clock_gettime( CLOCK_MONOTONIC, &tp ) != 0 )
+	{
+		return 0;
+	}
+	return uint64_t( tp.tv_sec ) * uint64_t( 1000 ) + uint64_t( tp.tv_nsec / 1000000 );
 }
 
 #endif

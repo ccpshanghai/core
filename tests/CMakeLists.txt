@@ -52,3 +52,20 @@ include(GoogleTest)
 set_target_properties(CcpCoreTest PROPERTIES FOLDER "Tests")
 # Test discovery needs to be delayed to PRE_TEST (https://gitlab.kitware.com/cmake/cmake/-/issues/21845)
 gtest_discover_tests(CcpCoreTest DISCOVERY_MODE PRE_TEST)
+
+# What these check happens before main() or after it returns, so each is a program of its own and
+# passes when the process exits with 0.
+foreach(ProcessTest CcpMemoryFreeAtExitTest CcpMemoryOperatorNewTest)
+    add_executable(${ProcessTest} ${ProcessTest}.cpp)
+    target_link_libraries(${ProcessTest} PRIVATE CcpCore)
+    target_include_directories(${ProcessTest} PRIVATE $<TARGET_PROPERTY:CcpCore,INCLUDE_DIRECTORIES>)
+    if(CMAKE_IMPORT_LIBRARY_SUFFIX)
+        add_custom_command(TARGET ${ProcessTest} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:${ProcessTest}> $<TARGET_FILE_DIR:${ProcessTest}>
+                COMMAND_EXPAND_LISTS
+                VERBATIM
+        )
+    endif()
+    set_target_properties(${ProcessTest} PROPERTIES FOLDER "Tests")
+    add_test(NAME ${ProcessTest} COMMAND ${ProcessTest})
+endforeach()

@@ -1,13 +1,16 @@
 // Copyright © 2013 CCP ehf.
 
 #include "include/CcpTime.h"
-#include "include/CCPAssert.h"
+#include "include/CcpAssert.h"
 #include <cfloat>
 #include <cmath>
 
+#if _POSIX_VERSION
+#include <sys/time.h>
+#endif
+
 #ifdef _WIN32
 
-#include <windows.h>
 uint64_t CcpGetTimestamp()
 {
 	static LARGE_INTEGER last = {0};
@@ -68,8 +71,6 @@ CcpTime TimeNow()
 #elif defined(__APPLE__)
 
 #include <mach/mach_time.h>
-#include <time.h>
-#include <sys/time.h>
 
 uint64_t CcpGetTimestamp()
 {
@@ -85,6 +86,10 @@ uint64_t CcpGetTimestampFrequency()
     }
     return 1000000000UL * info.denom / info.numer;
 }
+
+#endif
+
+#if !_WIN32
 
 uint64_t CcpGetTickCount()
 {
@@ -110,9 +115,9 @@ uint64_t CcpGetTickCount()
 #endif
 }
 
-#else
+#endif
 
-#include <time.h>
+#if __linux__
 
 uint64_t CcpGetTimestamp()
 {
@@ -129,11 +134,6 @@ uint64_t CcpGetTimestampFrequency()
 {
 	// clock_gettime returns nanoseconds
 	return 1000000000;
-}
-
-uint64_t CcpGetTickCount()
-{
-    return clock() / ( CLOCKS_PER_SEC / 1000 );
 }
 
 #endif

@@ -1,9 +1,9 @@
 // Copyright © 2013 CCP ehf.
 
-#include <CCPLog.h>
+#include <CcpLog.h>
 
 #include "include/CcpThread.h"
-#include "include/CCPMemory.h"
+#include "include/CcpMemory.h"
 
 namespace
 {
@@ -109,12 +109,12 @@ bool CcpGetThreadTimes( int64_t& kernelTime, int64_t& userTime )
     FILETIME dummy;
     return GetThreadTimes( GetCurrentThread(), &dummy, &dummy, (LPFILETIME)&kernelTime, (LPFILETIME)&userTime ) != 0;
 }
-
-#elif __APPLE__
-
+#elif _POSIX_THREADS
 #include <sys/time.h>
-#include "include/CCPAssert.h"
-#include <mach/thread_act.h>
+#if __ANDROID__
+#include <unistd.h>
+#include <atomic>
+#endif
 
 namespace
 {
@@ -129,17 +129,12 @@ namespace
 	}
 }
 
-CcpThreadId_t CcpGetCurrentThreadId()
-{
-	return pthread_mach_thread_np(pthread_self());
-}
-
 CcpThreadHandle_t CcpCreateThread( CcpThreadProc_t threadProc, void* context, CcpThreadPriority_t priority )
 {
 	pthread_attr_t attr;
 	if( pthread_attr_init( &attr ) != 0 )
 	{
-		return nullptr;
+		return CcpThreadHandle_t();
 	}
 
 	CreateThreadData* data = CCP_NEW( "CcpCreateThread/data" ) CreateThreadData;
@@ -161,7 +156,7 @@ CcpThreadHandle_t CcpCreateThread( CcpThreadProc_t threadProc, void* context, Cc
 	}
 	else
 	{
-		return nullptr;
+		return CcpThreadHandle_t();
 	}
 }
 
@@ -180,6 +175,94 @@ int CcpJoinThread( CcpThreadHandle_t threadHandle, uint32_t& result )
 		return s;
 	}
 }
+
+#if __ANDROID__
+
+namespace
+{
+    // bionic ships no pthread_cancel, so the generic POSIX shape in the #else branch -- cancel the helper thread
+    // once the timeout expires -- has no counterpart. Two consequences shape this version.
+    // The helper cannot be stopped, so it must not touch anything the caller owns after the
+    // caller has given up: the shared block is heap allocated and refcounted, and whichever
+    // side finishes last frees it. And it can never be joined, so it detaches itself.
+    struct TimedJoinBlock
+    {
+        CcpThreadHandle_t threadHandle;
+        std::atomic<bool> done;
+        std::atomic<int> refs;
+        void* threadResult;
+    };
+
+    void ReleaseTimedJoinBlock( TimedJoinBlock* block )
+    {
+        if( block->refs.fetch_sub( 1, std::memory_order_acq_rel ) == 1 )
+        {
+            CCP_DELETE block;
+        }
+    }
+
+    void* TimedJoinHelper( void* arg )
+    {
+        TimedJoinBlock* block = static_cast<TimedJoinBlock*>( arg );
+
+        pthread_join( block->threadHandle, &block->threadResult );
+        block->done.store( true, std::memory_order_release );
+        ReleaseTimedJoinBlock( block );
+        return nullptr;
+    }
+
+    uint32_t GetTicks()
+    {
+        timeval tv;
+
+        gettimeofday( &tv, nullptr );
+        return uint32_t( tv.tv_usec / 1000 + tv.tv_sec * 1000 );
+    }
+}
+
+int CcpJoinThreadWithTimeout( CcpThreadHandle_t threadHandle, uint32_t timeoutInMs, uint32_t& result )
+{
+    uint32_t start = GetTicks();
+
+    TimedJoinBlock* block = CCP_NEW( "CcpJoinThreadWithTimeout/block" ) TimedJoinBlock;
+    block->threadHandle = threadHandle;
+    block->threadResult = nullptr;
+    block->done.store( false, std::memory_order_relaxed );
+    block->refs.store( 2, std::memory_order_relaxed );
+
+    CcpThreadHandle_t helper;
+    if( pthread_create( &helper, nullptr, &TimedJoinHelper, block ) != 0 )
+    {
+        block->refs.store( 1, std::memory_order_relaxed );
+        ReleaseTimedJoinBlock( block );
+        return -1;
+    }
+    pthread_detach( helper );
+
+    do
+    {
+        if( block->done.load( std::memory_order_acquire ) )
+        {
+            break;
+        }
+        CcpThreadSleep( 10 );
+    }
+    while( GetTicks() - start < timeoutInMs );
+
+    if( !block->done.load( std::memory_order_acquire ) )
+    {
+        // The helper is still blocked in pthread_join and stays there until the target thread
+        // exits. It owns the block from here on -- nothing leaks, but the helper does outlive
+        // this call, which the POSIX version does not allow.
+        ReleaseTimedJoinBlock( block );
+        return 1;
+    }
+    result = uint32_t( uintptr_t( block->threadResult ) );
+    ReleaseTimedJoinBlock( block );
+    return 0;
+}
+
+#else
 
 namespace
 {
@@ -241,10 +324,7 @@ int CcpJoinThreadWithTimeout( CcpThreadHandle_t threadHandle, uint32_t timeoutIn
     return 0;
 }
 
-CcpThreadId_t CcpGetThreadId( CcpThreadHandle_t handle )
-{
-    return pthread_mach_thread_np(handle);
-}
+#endif
 
 bool CcpSetThreadPriority( CcpThreadHandle_t thread, CcpThreadPriority_t priority )
 {
@@ -289,7 +369,16 @@ void CcpThreadSleep( uint32_t sleepTimeInMs )
 
 void CcpKillThread( CcpThreadHandle_t threadHandle )
 {
+#if __ANDROID__
+    // bionic implements no thread cancellation at all, deliberately: the position is that
+    // cancelling a thread cannot be made safe. pthread_kill would only deliver a signal, and
+    // tearing down a thread that holds a lock is exactly what the omission prevents. Nothing
+    // in the mobile build calls this; anything that needs it wants a cooperative exit flag.
+    ( void )threadHandle;
+    CCP_LOGERR( "CcpKillThread does nothing on Android: bionic has no pthread_cancel" );
+#else
     pthread_cancel( threadHandle );
+#endif
 }
 
 void CcpSetThreadPriority( CcpThread& thread, CcpThreadPriority_t priority )
@@ -299,6 +388,19 @@ void CcpSetThreadPriority( CcpThread& thread, CcpThreadPriority_t priority )
         return;
     }
     CcpSetThreadPriority( thread.native_handle(), priority );
+}
+
+#if __APPLE__
+#include <mach/thread_act.h>
+
+CcpThreadId_t CcpGetCurrentThreadId()
+{
+	return pthread_mach_thread_np(pthread_self());
+}
+
+CcpThreadId_t CcpGetThreadId( CcpThreadHandle_t handle )
+{
+	return pthread_mach_thread_np(handle);
 }
 
 bool CcpGetThreadTimes( int64_t& kernelTime, int64_t& userTime )
@@ -319,5 +421,41 @@ bool CcpGetThreadTimes( int64_t& kernelTime, int64_t& userTime )
     kernelTime = int64_t( info.system_time.seconds ) * 10000000 + int64_t( info.system_time.microseconds ) * 10;
     return true;
 }
+#else
+#include <sys/resource.h>
 
+CcpThreadId_t CcpGetCurrentThreadId()
+{
+#if __ANDROID__
+	// The kernel tid, which is what CcpThreadId_t is a typedef for on Android. Unlike a Mach
+	// port name it is also the number logcat, /proc and every Android profiler show.
+	return gettid();
+#else
+	return pthread_self();
+#endif
+}
+
+CcpThreadId_t CcpGetThreadId( CcpThreadHandle_t handle )
+{
+#if __ANDROID__
+	return pthread_gettid_np(handle);
+#else
+	return handle;
+#endif
+}
+
+bool CcpGetThreadTimes( int64_t& kernelTime, int64_t& userTime )
+{
+	rusage usage{};
+	if (getrusage(RUSAGE_THREAD, &usage) != 0)
+	{
+		return false;
+	}
+
+	userTime = usage.ru_utime.tv_sec * 10000000 + usage.ru_utime.tv_usec * 10;
+	kernelTime = usage.ru_stime.tv_sec * 10000000 + usage.ru_stime.tv_usec * 10;
+
+	return true;
+}
+#endif
 #endif

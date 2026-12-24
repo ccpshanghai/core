@@ -21,6 +21,11 @@
 #include <cstdio>
 #include <unistd.h>
 #include <sys/resource.h>
+#elif defined(__linux__)
+#include <sys/sysinfo.h>
+#include <sys/resource.h>
+#include <fstream>
+#include <sstream>
 #endif
 
 // We need to initialize the memory system before any other static initializers are executed.
@@ -816,6 +821,46 @@ bool CcpGetProcessMemoryInfo( CcpProcessMemoryInfo& result )
 			return true;
 		}
 	}
+#elif defined(__linux__)
+	std::ifstream statmFile("/proc/self/statm");
+
+	std::string residentStr;
+	
+	if (!statmFile.is_open())
+	{
+		return false;
+	}
+
+	std::string entry;
+	std::getline(statmFile, entry);
+	statmFile.close();
+
+	std::stringstream ss;
+	ss << entry;
+	std::string sizeStr;
+	ss >> sizeStr;
+	ss >> residentStr;
+	
+	result.workingSetSize = atoi(residentStr.c_str()) * uint64_t(sysconf(_SC_PAGESIZE));
+
+	struct sysinfo info{};
+	if(sysinfo(&info))
+	{
+		return false;
+	}
+	result.pageFileUsage = (info.totalswap - info.freeswap) * uint64_t(info.mem_unit);
+
+	struct rusage usage;
+	if(getrusage(RUSAGE_SELF, &usage))
+	{
+		return false;
+	}
+
+	// Page fault count = major faults + minor faults
+	result.pageFaultCount = usage.ru_majflt + usage.ru_minflt;
+
+	return true;
+
 #endif
     return false;
 }

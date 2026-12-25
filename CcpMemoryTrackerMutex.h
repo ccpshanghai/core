@@ -69,7 +69,9 @@ public:
 
 	~CcpMemoryTrackerMutex()
 	{
-		pthread_mutex_destroy( &m_mutex );
+		// Intentionally not destroyed, as in the Windows version above: other static objects may
+		// still free memory through this mutex during shutdown, and bionic aborts on locking a
+		// destroyed mutex.
 	}
 
 	void Acquire()

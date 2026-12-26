@@ -490,6 +490,8 @@ public:
 
 struct CARBON_CORE_API CcpProcessMemoryInfo {
 	size_t workingSetSize{0};
+	// Private memory of the process, wherever it is, and not only what is in a page file or swap: the commit charge
+	// on Windows, phys_footprint on Apple platforms, private resident memory plus swap on Linux and Android.
 	size_t pageFileUsage{0};
 	size_t pageFaultCount{0};
 };

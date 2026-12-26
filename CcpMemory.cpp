@@ -17,15 +17,10 @@
 #include <malloc.h>
 #endif
 
-#ifdef __ANDROID__
+#ifdef __linux__ // also Android
 #include <cstdio>
 #include <unistd.h>
 #include <sys/resource.h>
-#elif defined(__linux__)
-#include <sys/sysinfo.h>
-#include <sys/resource.h>
-#include <fstream>
-#include <sstream>
 #endif
 
 // We need to initialize the memory system before any other static initializers are executed.
@@ -793,74 +788,50 @@ bool CcpGetProcessMemoryInfo( CcpProcessMemoryInfo& result )
 		result.pageFaultCount = size_t( vmEvents.faults );
 		return true;
 	}
-#elif defined(__ANDROID__)
-	// /proc/self/statm reports the process size in pages: field 1 is the total mapped size,
-	// field 2 the resident set. Resident is the counterpart of Windows WorkingSetSize and of
-	// the Mach resident_size above; the mapped total stands in for PagefileUsage, which Linux
-	// does not report per process. Faults come from getrusage, which counts both kinds
-	// separately -- summed here because the field models one number.
-	long pageSize = sysconf( _SC_PAGE_SIZE );
-	unsigned long mapped = 0;
+#elif defined(__linux__) // also Android
+	// In pages. The shared ones are backed by a file or by shared memory, the rest of the resident ones are private.
 	unsigned long resident = 0;
-
+	unsigned long shared = 0;
 	FILE* statm = fopen( "/proc/self/statm", "r" );
-	if( statm )
+	if( !statm )
 	{
-		int read = fscanf( statm, "%lu %lu", &mapped, &resident );
-		fclose( statm );
-		if( read == 2 && pageSize > 0 )
-		{
-			result.workingSetSize = size_t( resident ) * size_t( pageSize );
-			result.pageFileUsage = size_t( mapped ) * size_t( pageSize );
+		return false;
+	}
+	const int fieldCount = fscanf( statm, "%*u %lu %lu", &resident, &shared );
+	fclose( statm );
+	if( fieldCount != 2 )
+	{
+		return false;
+	}
 
-			rusage usage;
-			if( getrusage( RUSAGE_SELF, &usage ) == 0 )
-			{
-				result.pageFaultCount = size_t( usage.ru_minflt + usage.ru_majflt );
-			}
-			return true;
+	// Private memory that was moved to swap is no longer resident. The line is missing in a kernel without swap.
+	unsigned long swapInKb = 0;
+	FILE* status = fopen( "/proc/self/status", "r" );
+	if( !status )
+	{
+		return false;
+	}
+	char line[256];
+	while( fgets( line, sizeof( line ), status ) )
+	{
+		if( sscanf( line, "VmSwap: %lu", &swapInKb ) == 1 )
+		{
+			break;
 		}
 	}
-#elif defined(__linux__)
-	std::ifstream statmFile("/proc/self/statm");
+	fclose( status );
 
-	std::string residentStr;
-	
-	if (!statmFile.is_open())
+	rusage usage;
+	if( getrusage( RUSAGE_SELF, &usage ) != 0 )
 	{
 		return false;
 	}
 
-	std::string entry;
-	std::getline(statmFile, entry);
-	statmFile.close();
-
-	std::stringstream ss;
-	ss << entry;
-	std::string sizeStr;
-	ss >> sizeStr;
-	ss >> residentStr;
-	
-	result.workingSetSize = atoi(residentStr.c_str()) * uint64_t(sysconf(_SC_PAGESIZE));
-
-	struct sysinfo info{};
-	if(sysinfo(&info))
-	{
-		return false;
-	}
-	result.pageFileUsage = (info.totalswap - info.freeswap) * uint64_t(info.mem_unit);
-
-	struct rusage usage;
-	if(getrusage(RUSAGE_SELF, &usage))
-	{
-		return false;
-	}
-
-	// Page fault count = major faults + minor faults
-	result.pageFaultCount = usage.ru_majflt + usage.ru_minflt;
-
+	const size_t pageSize = size_t( sysconf( _SC_PAGESIZE ) );
+	result.workingSetSize = size_t( resident ) * pageSize;
+	result.pageFileUsage = size_t( resident - shared ) * pageSize + size_t( swapInKb ) * 1024;
+	result.pageFaultCount = size_t( usage.ru_minflt + usage.ru_majflt );
 	return true;
-
 #endif
     return false;
 }

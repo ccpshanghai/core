@@ -331,3 +331,21 @@ TEST( CcpMemory, CanGetProcessMemoryInfo )
 	
     EXPECT_LE(info.pageFileUsage, info.workingSetSize);
 }
+
+TEST( CcpMemory, PageFileUsageGrowsWithPrivateMemory )
+{
+	CcpProcessMemoryInfo before;
+	ASSERT_TRUE( CcpGetProcessMemoryInfo( before ) );
+
+	const size_t size = 64 * 1024 * 1024;
+	void* memory = CCPMalloc( size );
+	ASSERT_NE( nullptr, memory );
+	memset( memory, 0xdd, size ); // only pages that were written to count on every platform
+
+	CcpProcessMemoryInfo after;
+	EXPECT_TRUE( CcpGetProcessMemoryInfo( after ) );
+	CCPFree( memory );
+
+	// Half, because the rest of the process may give some memory back in the meantime.
+	EXPECT_GE( after.pageFileUsage, before.pageFileUsage + size / 2 );
+}

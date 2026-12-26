@@ -22,8 +22,8 @@
 #include <unistd.h>
 #include <sys/resource.h>
 #elif defined(__linux__)
-#include <sys/sysinfo.h>
 #include <sys/resource.h>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #endif
@@ -843,12 +843,21 @@ bool CcpGetProcessMemoryInfo( CcpProcessMemoryInfo& result )
 	
 	result.workingSetSize = atoi(residentStr.c_str()) * uint64_t(sysconf(_SC_PAGESIZE));
 
-	struct sysinfo info{};
-	if(sysinfo(&info))
+	// VmSwap is what this process has in swap. sysinfo() would count every process on the machine.
+	std::ifstream statusFile("/proc/self/status");
+	if (!statusFile.is_open())
 	{
 		return false;
 	}
-	result.pageFileUsage = (info.totalswap - info.freeswap) * uint64_t(info.mem_unit);
+	result.pageFileUsage = 0;
+	while (std::getline(statusFile, entry))
+	{
+		if (entry.compare(0, 7, "VmSwap:") == 0)
+		{
+			result.pageFileUsage = size_t(strtoull(entry.c_str() + 7, nullptr, 10)) * 1024; // reported in kB
+			break;
+		}
+	}
 
 	struct rusage usage;
 	if(getrusage(RUSAGE_SELF, &usage))

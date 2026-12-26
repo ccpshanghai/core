@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+const char* g_moduleName = "CcpMemoryOperatorNewTest";
+
 namespace
 {
 

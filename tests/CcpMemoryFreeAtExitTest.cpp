@@ -11,6 +11,8 @@
 
 #include <cstdio>
 
+const char* g_moduleName = "CcpMemoryFreeAtExitTest";
+
 namespace
 {
 
